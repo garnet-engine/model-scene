@@ -21,6 +21,7 @@ end
   composes those draws with the entity and its ancestors.
 - Adding an `Animator` publishes the current pose immediately.
 - When a one-shot clip finishes, `ClipFinished(entity, clip)` is emitted once.
+- For multi-layer animation graphs (state machines, blend spaces, bone masks, root motion, IK), attach `GraphAnimator.new(graph_player)`. The `"model.animate"` system advances it, publishes the pose, and emits `AnimationEvent` and `RootMotion` world events.
 - Change clips with `player.play(clip_or_name, loop:, fade: 140.milliseconds)`;
   hold with `player.pause`; jump with `player.seek(time)`.
 

@@ -15,8 +15,23 @@ module Garnet::Model::Scene
     end
   end
 
+  # Plays a multi-layer `GraphPlayer` (state machines, blend spaces, bone masks,
+  # root motion, IK) on an entity. See `Plugin`.
+  struct GraphAnimator < Garnet::Component
+    getter player : GraphPlayer
+
+    def initialize(@player : GraphPlayer)
+    end
+  end
+
   # World event emitted once when a non-looping clip of an `Animator` finishes.
   record ClipFinished, entity : Garnet::Entity, clip : Clip
+
+  # World event emitted whenever a `GraphAnimator` crosses an animation state event.
+  record AnimationEvent, entity : Garnet::Entity, layer : String, state : String, name : String, payload : String?, time : Float64
+
+  # World event emitted when a `GraphAnimator` with `root_motion_node` extracts non-zero motion.
+  record RootMotion, entity : Garnet::Entity, delta : RootMotionDelta
 
   # Plays every `Animator` entity in a world.
   #
@@ -39,10 +54,12 @@ module Garnet::Model::Scene
     def build(world : Garnet::World) : Nil
       world.on_add(Animator) { |entity, animator| Scene.sync(entity, animator.player.pose) }
       world.query(Animator) { |entity, animator| Scene.sync(entity, animator.player.pose) }
+      world.on_add(GraphAnimator) { |entity, animator| Scene.sync(entity, animator.player.pose) }
+      world.query(GraphAnimator) { |entity, animator| Scene.sync(entity, animator.player.pose) }
       world.schedule.add(@phase, @order, name: "model.animate") { |w, seconds| animate(w, seconds) }
     end
 
-    # Advances and publishes every unpaused animator by *seconds*.
+    # Advances and publishes every unpaused animator and graph animator by *seconds*.
     def animate(world : Garnet::World, seconds : Float32) : Nil
       delta = seconds.to_f64.seconds
       world.query(Animator) do |entity, animator|
@@ -53,6 +70,18 @@ module Garnet::Model::Scene
         Scene.sync(entity, player.pose)
         if !was_finished && player.finished? && (clip = player.clip)
           world.emit(ClipFinished.new(entity, clip))
+        end
+      end
+      world.query(GraphAnimator) do |entity, animator|
+        player = animator.player
+        next if player.paused?
+        events, motion = player.advance(delta)
+        Scene.sync(entity, player.pose)
+        events.each do |event|
+          world.emit(AnimationEvent.new(entity, event.layer, event.state, event.name, event.payload, event.time))
+        end
+        if motion.translation.length > 1e-6_f32 || motion.rotation.w < 0.999999_f32
+          world.emit(RootMotion.new(entity, motion))
         end
       end
     end

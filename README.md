@@ -26,7 +26,11 @@ end
   hold with `player.pause`; jump with `player.seek(time)`.
 
 For manual sampling, call
-`Garnet::Model::Scene.sync(actor, asset.pose(time, clip: clip))`.
+`Garnet::Model::Scene.sync(actor, asset.pose(time, clip: clip))`. When the
+asset carries LOD tiers (pre-cooked from a `.glb` artifact or generated via
+`Asset#with_lods`), `sync` and `Plugin` automatically publish a multi-tier
+`Scene::Components::Drawables3D.with_lods` with screen-space LOD selection,
+distant mipmap bias, and coarse shadow-caster LODs.
 
 `Binding.new(actor, player)` with `binding.install(schedule)` still works but
 is deprecated: each binding needs its own registration. `binding.preview(time)`

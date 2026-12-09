@@ -3,8 +3,40 @@ require "garnet-scene"
 
 module Garnet::Model::Scene
   # Publishes *pose* as the entity's `Scene::Components::Drawables3D`.
-  def self.sync(entity : Entity, pose : Pose) : Nil
-    entity << Garnet::Scene::Components::Drawables3D.new(pose.draws)
+  #
+  # When *pose*'s underlying `Model::Asset` carries LOD tiers (pre-cooked from
+  # a `.glb` artifact or generated via `Asset#with_lods`), publishes a multi-LOD
+  # `Drawables3D.with_lods` with hysteresis, distant mipmap bias, small-object
+  # culling, and coarse shadow-caster LODs configured by *lod_config*.
+  def self.sync(entity : Entity, pose : Pose, *,
+                lod_config : Garnet::Scene::AutoLODConfig3D = Garnet::Scene::AutoLODConfig3D.new) : Nil
+    if pose.has_lods?
+      levels = pose.lod_chain.map_with_index do |tier, idx|
+        tier_draws = if idx >= 2 && lod_config.distant_mip_bias > 0_f32
+                       bias = lod_config.distant_mip_bias * (idx - 1)
+                       tier.draws.map do |draw|
+                         Garnet::Graphics::Draw3D.new(
+                           draw.mesh, draw.transform,
+                           material: Garnet::Scene.bias_material_lod(draw.material, bias),
+                           surface: draw.surface, skin: draw.skin,
+                           highlighted: draw.highlighted?, morph_weights: draw.morph_weights,
+                         )
+                       end
+                     else
+                       tier.draws
+                     end
+        Garnet::Scene::Components::LODDrawablesLevel3D.new(tier_draws, tier.min_screen_fraction, tier.error)
+      end
+      entity << Garnet::Scene::Components::Drawables3D.with_lods(
+        levels,
+        hysteresis: lod_config.hysteresis,
+        cull_fraction: lod_config.cull_fraction,
+        shadow_lod_bias: lod_config.shadow_lod_bias,
+        shadow_cull_fraction: lod_config.shadow_cull_fraction,
+      )
+    else
+      entity << Garnet::Scene::Components::Drawables3D.new(pose.draws)
+    end
   end
 
   # Plays a model `Player` on an entity. See `Plugin`.
@@ -48,14 +80,15 @@ module Garnet::Model::Scene
   class Plugin
     include Garnet::Plugin
 
-    def initialize(*, @phase : Garnet::Schedule::Phase = :post_update, @order : Int32 = 0)
+    def initialize(*, @phase : Garnet::Schedule::Phase = :post_update, @order : Int32 = 0,
+                   @lod_config : Garnet::Scene::AutoLODConfig3D = Garnet::Scene::AutoLODConfig3D.new)
     end
 
     def build(world : Garnet::World) : Nil
-      world.on_add(Animator) { |entity, animator| Scene.sync(entity, animator.player.pose) }
-      world.query(Animator) { |entity, animator| Scene.sync(entity, animator.player.pose) }
-      world.on_add(GraphAnimator) { |entity, animator| Scene.sync(entity, animator.player.pose) }
-      world.query(GraphAnimator) { |entity, animator| Scene.sync(entity, animator.player.pose) }
+      world.on_add(Animator) { |entity, animator| Scene.sync(entity, animator.player.pose, lod_config: @lod_config) }
+      world.query(Animator) { |entity, animator| Scene.sync(entity, animator.player.pose, lod_config: @lod_config) }
+      world.on_add(GraphAnimator) { |entity, animator| Scene.sync(entity, animator.player.pose, lod_config: @lod_config) }
+      world.query(GraphAnimator) { |entity, animator| Scene.sync(entity, animator.player.pose, lod_config: @lod_config) }
       world.schedule.add(@phase, @order, name: "model.animate") { |w, seconds| animate(w, seconds) }
     end
 
@@ -67,7 +100,7 @@ module Garnet::Model::Scene
         next if player.paused?
         was_finished = player.finished?
         player.advance(delta)
-        Scene.sync(entity, player.pose)
+        Scene.sync(entity, player.pose, lod_config: @lod_config)
         if !was_finished && player.finished? && (clip = player.clip)
           world.emit(ClipFinished.new(entity, clip))
         end
@@ -76,7 +109,7 @@ module Garnet::Model::Scene
         player = animator.player
         next if player.paused?
         events, motion = player.advance(delta)
-        Scene.sync(entity, player.pose)
+        Scene.sync(entity, player.pose, lod_config: @lod_config)
         events.each do |event|
           world.emit(AnimationEvent.new(entity, event.layer, event.state, event.name, event.payload, event.time))
         end
